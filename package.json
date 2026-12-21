@@ -1,0 +1,25 @@
+{
+  "name": "tradecorp-os-flight-deck",
+  "version": "1.0.0",
+  "description": "TradeCorp OS order flight console: a neon sci-fi HUD that flies one garment order from enquiry to cash (offline single file)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build && node tools/finish-dist.mjs",
+    "test": "vitest run",
+    "shots": "node tools/shots.mjs"
+  },
+  "devDependencies": {
+    "@fontsource/b612": "5.1.0",
+    "@playwright/test": "1.49.1",
+    "typescript": "5.6.3",
+    "vite": "5.4.11",
+    "vite-plugin-singlefile": "2.0.3",
+    "vitest": "2.1.8"
+  },
+  "allowScripts": {
+    "esbuild@0.21.5": true
+  }
+}
