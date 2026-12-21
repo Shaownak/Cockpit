@@ -6,7 +6,11 @@ This is a separate codebase from the 3D expo simulation in the repository root. 
 
 Every figure on screen is demo data.
 
-## Run it
+## Open it
+
+Download [`dist/TradeCorpOS_FlightDeck.html`](dist/TradeCorpOS_FlightDeck.html) and open it in Chrome or Edge. It is one self-contained file and needs no internet.
+
+## Build it
 
 ```powershell
 npm install
