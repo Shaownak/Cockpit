@@ -14,12 +14,12 @@ function fly(sim: Sim, maxMs = 600000) {
 }
 
 describe('order economics', () => {
-  it('tee order: $160,000 buyer, $149,000 factory, $11,000 margin', () => {
+  it('tee order: $160,000 buyer, $144,000 factory, $16,000 margin (10%)', () => {
     const s = new Sim(); s.start(setup());
     expect(s.value).toBe(160000);
-    expect(s.factFob).toBe(2.98);
-    expect(Math.round(s.factValue)).toBe(149000);
-    expect(Math.round(s.baseMargin)).toBe(11000);
+    expect(s.factFob).toBe(2.88);
+    expect(Math.round(s.factValue)).toBe(144000);
+    expect(Math.round(s.baseMargin)).toBe(16000);
   });
 });
 
@@ -34,32 +34,47 @@ describe('clean flight', () => {
     expect(s.locked).toBe(true);
     expect(Math.round(s.handoverDay!)).toBe(82);
     expect(Math.round(s.day)).toBe(142);
-    expect(Math.round(s.margin)).toBe(11000);
+    expect(Math.round(s.margin)).toBe(16000);
     expect(s.processes.size).toBe(9);
     expect(s.partners.size).toBe(9);
     expect(s.decisions).toHaveLength(0);
   });
-  it('max thrust is earlier and costs margin; eco is later and saves', () => {
+  it('pace changes cost, never the delivery date', () => {
     const run = (p: number) => { const s = new Sim(); s.start(setup()); s.setPace(p); fly(s); return s; };
     const eco = run(0), crz = run(1), max = run(2);
-    expect(max.handoverDay!).toBeLessThan(crz.handoverDay!);
-    expect(eco.handoverDay!).toBeGreaterThan(crz.handoverDay!);
+    for (const s of [eco, crz, max]) expect(s.handoverDay!).toBeCloseTo(82, 5);
     expect(max.margin).toBeLessThan(crz.margin);
     expect(eco.margin).toBeGreaterThan(crz.margin);
   });
 });
 
 describe('faults and the copilot', () => {
-  it('every fault has a valid stage, 2-3 options and a copilot pick', () => {
-    for (const f of FAULTS) {
-      expect(STAGES.some((s) => s.id === f.stage)).toBe(true);
-      expect(f.options.length).toBeGreaterThanOrEqual(2);
+  it('the seven cases carry the reviewed options, suggestions and costs', () => {
+    const got = FAULTS.map((f) => {
       const s = new Sim(); s.start(setup());
-      const v = s.scoreOptions(f);
-      expect(v.length).toBe(f.options.length);
+      expect(STAGES.some((x) => x.id === f.stage)).toBe(true);
+      const v = s.priceOptions(f);
+      const best = v.length ? v.reduce((a, b) => (b.cost < a.cost ? b : a)) : null;
+      return [f.id, best?.opt.key ?? null, ...v.map((x) => Math.round(x.cost))];
+    });
+    expect(got).toEqual([
+      ['price', 'B', 1760, 640, 6000],
+      ['audit', 'A', 4160, 6560],
+      ['mill', 'A', 4800, 7680],
+      ['qc', 'A', 1920],
+      ['port', 'A', 2080],
+      ['docs', 'A', 240],
+      ['fx', null],
+    ]);
+  });
+  it('the suggestions hold for every product and quantity', () => {
+    for (const product of PRODUCTS) for (const qty of [20000, 200000]) for (const f of FAULTS.filter((x) => x.options.length > 1)) {
+      const s = new Sim(); s.start(setup({ product, qty }));
+      const v = s.priceOptions(f);
+      expect(v.reduce((a, b) => (b.cost < a.cost ? b : a)).opt.key).toBe(f.id === 'price' ? 'B' : 'A');
     }
   });
-  it('audit fault holds gate 1, stops the clock and waits for the pilot', () => {
+  it('waiting for the pilot costs no days and no money, and any choice delivers on day 82', () => {
     const s = new Sim(); s.start(setup({ plan: plan('audit'), autopilot: false }));
     let guard = 0;
     while (s.phase !== 'decision' && guard++ < 10000) s.step(50);
@@ -68,20 +83,47 @@ describe('faults and the copilot', () => {
     expect(s.gates[0]).toBe('hold');
     expect(s.masterWarning).toBe(true);
     expect(s.active!.aiKey).toBe('A');
-    const t = s.t, day = s.day;
-    for (let i = 0; i < 100; i++) s.step(50); // 5 s of holding = 1 day
-    expect(s.phase).toBe('decision');
-    expect(s.t).toBe(t);
-    expect(s.day - day).toBeCloseTo(1, 5);
+    const { t, day, margin } = s;
+    for (let i = 0; i < 2400; i++) s.step(50); // two minutes of thinking
+    expect([s.phase, s.t, s.day, s.margin]).toEqual(['decision', t, day, margin]);
     expect(s.decide('B')).toBe(true);
     expect(s.decisions[0]).toMatchObject({ key: 'B', aiKey: 'A', by: 'pilot', days: 9 });
+    expect(s.day).toBe(day);
     fly(s);
     expect(s.gates[0]).toBe('clear');
-    expect(s.handoverDay!).toBeGreaterThan(82 + 9);
-    expect(s.margin).toBeCloseTo(11000 - 0.005 * 160000, 0);
+    expect(s.handoverDay!).toBeCloseTo(82, 5);
+    expect(s.margin).toBeCloseTo(16000 - 6560, 0);
   });
-  it('autopilot takes the copilot pick after its countdown', () => {
-    const s = new Sim(); s.start(setup({ plan: plan('lab'), autopilot: true }));
+  it('cargo is handed over on the promised day and cash lands at the payment term, for every window', () => {
+    for (const window of WINDOWS) {
+      const s = new Sim(); s.start(setup({ window }));
+      const due = window.days - window.buffer;
+      fly(s);
+      const day = (text: string) => s.log.find((l) => l.text.startsWith(text))!.day;
+      expect(day('Cargo handover')).toBe(due);
+      expect(day('Invoice and document set')).toBe(due);
+      expect(day('Payment realised')).toBe(due + 60);
+      expect([s.handoverDay, s.cashDay, s.summary().cashDay, s.day]).toEqual([due, due + 60, due + 60, due + 60]);
+    }
+  });
+  it('every case can be picked on the order form', () => {
+    for (const f of FAULTS) {
+      const s = new Sim(); s.start(setup({ plan: FAULT_PLANS.find((p) => p.faults !== 'random' && p.faults.includes(f.id))! }));
+      fly(s);
+      expect([...s.decisions.map((d) => d.faultId), ...s.notices.map((n) => n.id)]).toEqual([f.id]);
+      expect(s.handoverDay).toBe(82);
+    }
+  });
+  it('the dollar case notifies and the order flies on', () => {
+    const s = new Sim(); s.start(setup({ plan: plan('fx'), autopilot: false }));
+    fly(s);
+    expect(s.phase).toBe('landed');
+    expect(s.decisions).toHaveLength(0);
+    expect(s.notices.map((n) => n.id)).toEqual(['fx']);
+    expect(s.margin).toBeCloseTo(16000, 0);
+  });
+  it('autopilot takes the copilot suggestion after its countdown', () => {
+    const s = new Sim(); s.start(setup({ plan: plan('mill'), autopilot: true }));
     fly(s);
     expect(s.decisions).toHaveLength(1);
     expect(s.decisions[0].by).toBe('autopilot');
@@ -102,18 +144,6 @@ describe('faults and the copilot', () => {
     let guard = 0;
     while (s.phase !== 'decision' && guard++ < 4000) s.step(50);
     expect(s.phase).toBe('decision');
-  });
-  it('a risky choice can bite later and cost margin', () => {
-    let bitten = 0;
-    for (let seed = 1; seed <= 12; seed++) {
-      const s = new Sim(); s.start(setup({ plan: plan('lab'), autopilot: false, seed }));
-      let g = 0;
-      while (s.phase !== 'decision' && g++ < 10000) s.step(50);
-      s.decide('C');
-      fly(s);
-      if (s.margin < 11000 - 1) bitten++;
-    }
-    expect(bitten).toBeGreaterThan(3);
   });
   it('a 4x sim rate lands in a quarter of the time', () => {
     const s1 = new Sim(); s1.start(setup()); const m1 = fly(s1);

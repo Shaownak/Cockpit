@@ -31,13 +31,12 @@ export class Panels {
   private journey: SVGRectElement[] = [];
   private paceArc: SVGPathElement;
   private paceGlow: SVGPathElement;
-  private slackArc: SVGPathElement;
-  private slackGlow: SVGPathElement;
-  private slackNeedle: SVGLineElement;
-  private shown = { conf: 0, marginPct: 0, pace: 0, slack: 0 };
+  private dateArc: SVGPathElement;
+  private dateGlow: SVGPathElement;
+  private shown = { conf: 0, marginPct: 0, pace: 0, recovery: 0 };
   private cpMsg: HTMLElement;
   private cpState: HTMLElement;
-  private cpNote: { text: string; t: number } | null = null;
+  private cpNote: { text: string; t: number; state: string } | null = null;
   private cpIdleIdx = 0;
   private cpIdleT = 0;
   private cpKey = '';
@@ -90,7 +89,7 @@ export class Panels {
       l.textContent = bottom;
       host.appendChild(l);
     };
-    bar(BAR.left, this.barL, 'conf', 'cnConf', 'On time');
+    bar(BAR.left, this.barL, 'conf', 'cnConf', 'Confidence');
     bar(BAR.right, this.barR, 'margin', 'cnMarg', 'Margin');
 
     // panels
@@ -115,8 +114,8 @@ export class Panels {
     const pace = box(host, P.pace, 'pace', 'Production pace');
     pace.insertAdjacentHTML('beforeend', `<div class="dial-val" id="cnPace"><b></b><span>pieces a day</span></div>
       <div class="thrust" role="group" aria-label="Thrust">${PACES.map((p, i) => `<button type="button" data-pace="${i}" title="${p.label}">${p.id}</button>`).join('')}</div>`);
-    const slack = box(host, P.slack, 'slack', 'Slack to ship date');
-    slack.insertAdjacentHTML('beforeend', '<div class="dial-val" id="cnSlack"><b></b><span>days</span></div><div class="slack-say" id="cnSay"></div>');
+    const date = box(host, P.date, 'date', 'Cost to hold the date');
+    date.insertAdjacentHTML('beforeend', '<div class="dial-val" id="cnRec"><b></b><span>spent on recovery</span></div><div class="date-say" id="cnSay"></div>');
 
     // dial arcs, drawn over the fixed faces
     const dial = (b: Box) => {
@@ -131,10 +130,8 @@ export class Panels {
     };
     const pd = dial(P.pace);
     this.paceArc = pd.lit; this.paceGlow = pd.glow;
-    const sd = dial(P.slack);
-    this.slackArc = sd.lit; this.slackGlow = sd.glow;
-    // zero mark on the slack dial
-    this.slackNeedle = el('line', { x1: 0, y1: -DIAL_R + 20, x2: 0, y2: -DIAL_R - 14, class: 'dl-zero' }, sd.s);
+    const sd = dial(P.date);
+    this.dateArc = sd.lit; this.dateGlow = sd.glow;
 
     // copilot strip
     const cp = document.createElement('div');
@@ -167,7 +164,7 @@ export class Panels {
 
   reset() { this.lastLog = null; this.q('#cnFeed').innerHTML = ''; this.cpNote = null; this.cpKey = ''; }
 
-  note(text: string, secs = 6) { this.cpNote = { text, t: secs }; this.cpKey = ''; }
+  note(text: string, secs = 6, state = 'decision logged') { this.cpNote = { text, t: secs, state }; this.cpKey = ''; }
 
   /* ------------------------------------------------------------ frame */
   frame(dt: number, sim: Sim, ctx: { attract: boolean; sound: boolean }) {
@@ -200,7 +197,7 @@ export class Panels {
     const cCls = this.shown.conf < 50 ? 'sg on warn' : this.shown.conf < 75 ? 'sg on caut' : 'sg on';
     this.barL.forEach((r, i) => r.setAttribute('class', i < cOn ? cCls : 'sg'));
     const mOn = Math.round(clamp(this.shown.marginPct / 10, 0, 1) * SEGS);
-    const mCls = this.shown.marginPct < 4 ? 'sg on warn' : this.shown.marginPct < 5.5 ? 'sg on caut' : 'sg on';
+    const mCls = this.shown.marginPct < 3 ? 'sg on warn' : this.shown.marginPct < 6 ? 'sg on caut' : 'sg on';
     this.barR.forEach((r, i) => r.setAttribute('class', i < mOn ? mCls : 'sg'));
     set('cnConf', `${Math.round(this.shown.conf)}%`);
     set('cnMarg', `${this.shown.marginPct.toFixed(1)}%`);
@@ -213,10 +210,10 @@ export class Panels {
 
     // schedule
     set('cnDay', String(Math.floor(sim.day)));
-    set('cnOf', `of a ${st.window.days}-day window`);
-    const ho = Math.round(sim.projectedHandover);
-    set('cnHand', sim.handoverDay !== null ? `Day ${Math.round(sim.handoverDay)} · done` : `Day ${ho} projected`);
-    set('cnCash', sim.cash ? `Day ${Math.round(sim.day)} · realised` : 'Pending');
+    const since = sim.handoverDay === null ? -1 : Math.floor(sim.day - sim.handoverDay);
+    set('cnOf', since < 0 ? `of a ${st.window.days}-day window` : since === 0 ? 'delivered on time' : `${since} day${since === 1 ? '' : 's'} after delivery`);
+    set('cnHand', `Day ${sim.deliveryDay} · ${sim.handoverDay !== null ? 'done' : 'fixed'}`);
+    set('cnCash', sim.cashDay !== null ? `Day ${sim.cashDay} · realised` : 'Pending');
 
     // checkpoints
     const stv = (id: string, v: string, cls: string) => {
@@ -254,21 +251,14 @@ export class Panels {
     pv.innerHTML = `<b>${Math.round(this.shown.pace).toLocaleString('en-US')}</b><span>pieces a day</span>`;
     this.host.querySelectorAll<HTMLButtonElement>('[data-pace]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.pace! === sim.pace)));
 
-    // slack dial: -15 to +25 days, zero marked
-    const slack = sim.slack;
-    this.shown.slack += (slack - this.shown.slack) * k;
-    const z = -120 + (15 / 40) * 240;
-    const sa = -120 + clamp((this.shown.slack + 15) / 40, 0, 1) * 240;
-    const sp = sa >= z ? arc(DIAL_R - 6, z, Math.max(z + 0.5, sa)) : arc(DIAL_R - 6, sa, z);
-    this.slackArc.setAttribute('d', sp); this.slackGlow.setAttribute('d', sp);
-    this.slackNeedle.setAttribute('transform', `rotate(${z})`);
-    const sCls = this.shown.slack < 0 ? ' warn' : this.shown.slack < 3 ? ' caut' : '';
-    this.slackArc.setAttribute('class', 'dl-lit' + sCls);
-    const sv = Math.round(this.shown.slack);
-    this.q('#cnSlack').innerHTML = `<b class="${sCls.trim()}">${sv > 0 ? '+' : ''}${sv}</b><span>days</span>`;
-    set('cnSay', sim.handoverDay !== null ? (slack >= 0 ? 'Handed over on time' : `Handed over ${-Math.round(slack)} days late`)
-      : slack >= 3 ? 'Ship date holds' : slack >= 0 ? 'Ship date is tight' : `Ship date missed by ${-Math.round(slack)} days`);
-    this.q('#cnSay').className = 'slack-say' + sCls;
+    // date dial: margin spent to keep the delivery date, full at half the order's margin
+    this.shown.recovery += (sim.recovery - this.shown.recovery) * k;
+    const share = clamp(this.shown.recovery / (sim.baseMargin * 0.5), 0, 1);
+    const rp = share > 0.002 ? arc(DIAL_R - 6, -120, -120 + share * 240) : '';
+    this.dateArc.setAttribute('d', rp); this.dateGlow.setAttribute('d', rp);
+    this.dateArc.setAttribute('class', `dl-lit${share > 0.5 ? ' caut' : ''}`);
+    this.q('#cnRec').innerHTML = `<b>${money(Math.round(this.shown.recovery))}</b><span>spent on recovery</span>`;
+    set('cnSay', sim.handoverDay !== null ? `Delivered on day ${sim.deliveryDay}` : `Delivery fixed at day ${sim.deliveryDay}`);
 
     this.cp(sim, dt);
     this.controls(sim, ctx.attract);
@@ -298,21 +288,20 @@ export class Panels {
       const a = sim.active;
       const best = a.options.find((o) => o.opt.key === a.aiKey)!;
       mode = 'fault';
-      state = `AI copilot · recommends ${a.aiKey}`;
-      msg = sim.autopilot ? `${best.opt.label}. Autopilot takes it in ${Math.ceil(a.countdown / 1000)} s.` : `${best.opt.label}. Your call: A, B${a.options.length > 2 ? ' or C' : ''}.`;
+      state = `AI copilot · suggests ${a.aiKey}`;
+      msg = sim.autopilot ? `${best.opt.label}. Autopilot takes it in ${Math.ceil(a.countdown / 1000)} s.` : `${best.opt.label}. ${a.options.length === 1 ? 'Approve to go on.' : `Your call: A${a.options.length > 2 ? ', B or C' : ' or B'}.`}`;
     } else if (this.cpNote) {
       this.cpNote.t -= dt;
       mode = 'note';
-      state = 'AI copilot · decision logged';
+      state = `AI copilot · ${this.cpNote.state}`;
       msg = this.cpNote.text;
       if (this.cpNote.t <= 0) this.cpNote = null;
     } else {
       this.cpIdleT += dt;
       if (this.cpIdleT > 5) { this.cpIdleT = 0; this.cpIdleIdx++; }
       const st = STAGES[sim.stage];
-      const slack = Math.round(sim.slack);
       const lines = [
-        `${st.id} ${st.name}. ${slack >= 0 ? `Slack ${slack} days, the ship date holds.` : `${-slack} days behind the ship date.`}`,
+        `${st.id} ${st.name}. Delivery ${sim.handoverDay !== null ? 'made on' : 'holds at'} day ${sim.deliveryDay}.`,
         `Margin ${money(sim.margin)}, ${sim.marginPct.toFixed(1)}%. ${sim.pace === 2 ? 'Max pace is costing overtime.' : sim.pace === 0 ? 'Eco pace is saving cost.' : 'Cruise pace, no overtime.'}`,
         `${sim.records} records written, ${sim.partners.size} of 9 partners reached. No two copies of any record.`,
       ];

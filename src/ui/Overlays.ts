@@ -15,9 +15,9 @@ export class Overlays {
     this.help.innerHTML = `<div class="sheet"><h2>Console controls</h2><dl>
       <dt><kbd>Space</kbd> / <kbd>Enter</kbd></dt><dd>Take off from the order form</dd>
       <dt><kbd>A</kbd> <kbd>B</kbd> <kbd>C</kbd></dt><dd>Choose a way through a fault</dd>
-      <dt><kbd>Enter</kbd></dt><dd>Take the copilot pick</dd>
-      <dt><kbd>P</kbd></dt><dd>Autopilot on or off: it takes the copilot pick after 7 s</dd>
-      <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Production pace: eco, cruise, max. Max saves days, costs overtime, raises defects</dd>
+      <dt><kbd>Enter</kbd></dt><dd>Take the copilot suggestion</dd>
+      <dt><kbd>P</kbd></dt><dd>Autopilot on or off: it takes the copilot suggestion after 7 s</dd>
+      <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Production pace: eco, cruise, max. Max costs overtime and raises defects. The delivery date stays fixed</dd>
       <dt><kbd>T</kbd></dt><dd>Speed 1×, 2×, 4×</dd>
       <dt><kbd>X</kbd></dt><dd>Put a fault on the route ahead</dd>
             <dt><kbd>Space</kbd></dt><dd>Pause or resume the flight</dd>
@@ -43,7 +43,7 @@ export class Overlays {
         ${row('Quantity', 'qty', QTYS.map((q) => ({ label: q.toLocaleString('en-US') + ' pcs', on: q === c.qty })))}
         ${row('Ship window', 'window', WINDOWS.map((w) => ({ label: `${w.days} days`, on: w.days === c.window.days })))}
         ${row('Faults', 'plan', FAULT_PLANS.map((p) => ({ label: p.label, on: p.id === c.plan.id })))}
-        ${row('Decisions', 'ap', [{ label: 'I decide, copilot advises', on: !c.autopilot }, { label: 'Autopilot takes the copilot pick', on: c.autopilot }])}
+        ${row('Decisions', 'ap', [{ label: 'I decide, copilot advises', on: !c.autopilot }, { label: 'Autopilot takes the copilot suggestion', on: c.autopilot }])}
       </div>
       <div class="go">
         <button class="launch" type="button" id="goBtn">Take off</button>
@@ -90,8 +90,6 @@ export class Overlays {
   /* ---------------------------------------------------------------- debrief */
   showDebrief(sim: Sim, attract: boolean) {
     const s = sim.summary();
-    const by = Math.round(s.onTimeBy);
-    const verdict = by >= 0 ? (by >= 3 ? `Landed. Handed over ${by} days early.` : by > 0 ? `Landed. On time with ${by} day${by === 1 ? '' : 's'} to spare.` : 'Landed. On time, to the day.') : `Landed. Handed over ${-by} day${by === -1 ? '' : 's'} late.`;
     const calls = s.decisions.map((d) => {
       const f = FAULT_BY_ID[d.faultId];
       const o = f.options.find((x) => x.key === d.key)!;
@@ -101,18 +99,18 @@ export class Overlays {
       ['Buyer invoice', money(s.value)],
       ['Factory invoice', '− ' + money(s.value - s.baseMargin)],
       ['Pace: overtime or savings', s.paceCost ? (s.paceCost > 0 ? '− ' : '+ ') + money(Math.abs(s.paceCost)) : '$0'],
-      ['Your decisions', s.decisionCost ? '− ' + money(s.decisionCost) : '$0'],
-      ['Risks that bit later', s.penaltyCost > 0.5 ? '− ' + money(s.penaltyCost) : '$0'],
+      ['Decisions', s.decisionCost > 0.5 ? '− ' + money(s.decisionCost) : '$0'],
+      ['Recovery to hold the date', s.recovery > 0.5 ? '− ' + money(s.recovery) : '$0'],
     ];
     this.host.innerHTML = `<div class="sheet"><div class="debrief">
       <div>
-        <h1 class="${by < 0 ? 'late' : ''}">${verdict}</h1>
-        <p class="sub" style="margin-bottom:0">Cargo handed over on day ${Math.round(s.handover)} of a ${sim.setup.window.days}-day window. Cash in the bank on day ${Math.round(s.cashDay)}. ${s.decisions.length ? `${s.decisions.length} fault${s.decisions.length === 1 ? '' : 's'} on the route, ${s.agreed} decided the copilot's way.` : 'A clean flight, no faults on the route.'}</p>
+        <h1>Landed. Delivered on day ${s.handover}, as promised.</h1>
+        <p class="sub" style="margin-bottom:0">Inside the ${sim.setup.window.days}-day window. Cash in the bank on day ${Math.round(s.cashDay)}. ${s.decisions.length ? `${s.decisions.length} fault${s.decisions.length === 1 ? '' : 's'} on the route, ${s.agreed} decided the copilot's way.` : 'A clean flight, no faults on the route.'}${s.notices.map((n) => ` Notified: ${esc(n.title.charAt(0).toLowerCase() + n.title.slice(1))}.`).join('')}</p>
         <div class="stats">
           <div class="stat"><div class="k">Margin</div><div class="v">${s.marginPct.toFixed(1)}<small>%</small></div></div>
           <div class="stat"><div class="k">Records</div><div class="v">${s.records}</div></div>
           <div class="stat"><div class="k">Partners</div><div class="v">${s.partners}<small>/9</small></div></div>
-          <div class="stat"><div class="k">Holding</div><div class="v">${s.holdDays.toFixed(1)}<small> d</small></div></div>
+          <div class="stat"><div class="k">Days won back</div><div class="v">${s.daysRecovered}</div></div>
         </div>
         ${calls ? `<table class="calls"><tr><th>Fault</th><th>Call</th><th>Copilot</th><th>Time</th></tr>${calls}</table>` : ''}
         <div class="go">

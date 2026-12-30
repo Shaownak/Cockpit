@@ -85,7 +85,7 @@ button:disabled { cursor: default; }
 /* ------------------------------------------------------------ panels */
 .pnl { position: absolute; padding: 12px 24px 0; }
 .pnl h2 { margin: 0; height: 32px; font-size: 16px; font-weight: 700; color: var(--hi); letter-spacing: .02em; }
-.pnl.sched h2, .pnl.status h2, .pnl.slack h2 { text-align: right; }
+.pnl.sched h2, .pnl.status h2, .pnl.date h2 { text-align: right; }
 .kv { display: flex; justify-content: space-between; align-items: baseline; font-size: 17px; margin-top: 8px; }
 .kv span { color: var(--mute); }
 .kv b { font-family: var(--mono); color: var(--ice); font-weight: 400; }
@@ -118,7 +118,6 @@ button:disabled { cursor: default; }
 .dl-lit { fill: none; stroke: var(--neon); stroke-width: 12; transition: stroke .4s; }
 .dl-lit.caut { stroke: var(--amber); }
 .dl-lit.warn { stroke: var(--red); }
-.dl-zero { stroke: var(--ice); stroke-width: 2.5; }
 .dial-val { position: absolute; left: 0; right: 0; top: 124px; text-align: center; pointer-events: none; }
 .dial-val b { display: block; font-family: var(--mono); font-size: 42px; line-height: 1; color: var(--ice); font-weight: 400; }
 .dial-val b.caut { color: var(--amber); }
@@ -129,9 +128,7 @@ button:disabled { cursor: default; }
 .thrust button:hover { color: var(--ice); }
 .thrust button[aria-pressed="true"] { color: #01121c; background: var(--neon); border-color: var(--neon); font-weight: 700; }
 .thrust button[aria-pressed="true"][data-pace="2"] { background: var(--amber); border-color: var(--amber); }
-.slack-say { position: absolute; left: 0; right: 0; top: 250px; text-align: center; font-size: 17px; color: var(--hi); }
-.slack-say.caut { color: var(--amber); }
-.slack-say.warn { color: var(--red); }
+.date-say { position: absolute; left: 0; right: 0; top: 250px; text-align: center; font-size: 17px; color: var(--hi); }
 
 /* ------------------------------------------------------------ reticle */
 #reticle { position: absolute; width: 840px; height: 840px; transition: opacity .5s; }
@@ -231,14 +228,14 @@ button:disabled { cursor: default; }
 #decision .hold { margin-left: auto; font-family: var(--mono); font-size: 15px; color: var(--mute); }
 #decision h2 { margin: 14px 0 4px; font-size: 32px; line-height: 1.1; color: var(--ice); }
 #decision .body { margin: 0; font-size: 18px; line-height: 1.4; color: var(--mute); }
-#decision .opts { display: grid; gap: 10px; margin: 18px 0 16px; }
-.opt { display: grid; grid-template-columns: 42px minmax(0, 1fr) 96px 54px 76px; align-items: center; gap: 12px; text-align: left; padding: 11px 16px; border: 1px solid var(--line); background: rgba(2, 10, 20, .75); transition: border-color .15s, background .15s; }
+#decision .opts { display: grid; gap: 14px; margin: 18px 0 16px; }
+.opt { position: relative; display: grid; grid-template-columns: 42px minmax(0, 1fr) 190px 76px; align-items: center; gap: 12px; text-align: left; padding: 11px 16px; border: 1px solid var(--line); background: rgba(2, 10, 20, .75); transition: border-color .15s, background .15s; }
 .opt:hover { border-color: var(--hi); }
 .o-key { font-family: var(--mono); font-size: 24px; font-weight: 700; color: var(--neon); width: 42px; height: 42px; display: grid; place-items: center; border: 1.5px solid var(--line2); }
 .o-body { display: flex; flex-direction: column; min-width: 0; }
 .o-label { font-size: 20px; color: var(--ice); display: flex; align-items: center; gap: 10px; }
-.o-label em { font-style: normal; font-family: var(--mono); font-size: 13px; color: #01121c; background: var(--neon); padding: 1px 7px; white-space: nowrap; }
-.o-detail { font-size: 15px; color: var(--mute); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.o-label em { font-style: normal; font-family: var(--mono); font-size: 13px; color: #01121c; background: var(--neon); padding: 1px 7px; white-space: nowrap;  position: absolute; top: -10px; right: 14px; margin: 0; }
+.o-detail { font-size: 15px; color: var(--mute); margin-top: 2px; }
 .o-num { text-align: right; }
 .o-num b { display: block; font-family: var(--mono); font-size: 18px; color: var(--ice); font-weight: 400; }
 .o-num small { font-size: 14px; color: var(--dim); }

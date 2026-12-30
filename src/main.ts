@@ -201,13 +201,14 @@ function boot() {
         reticle.resolved(ev.option.resolve);
         setTint('');
         panels.note(`${ev.by === 'autopilot' ? 'Autopilot' : 'You'} chose ${ev.option.key}: ${ev.option.done}.`);
-        reticle.callout(ev.option.resolve === 'detour' ? `${ev.option.key} · rerouted` : ev.option.resolve === 'through' ? `${ev.option.key} · pressing on` : `${ev.option.key} · cleared`, 'good', 2);
+        reticle.callout(ev.option.resolve === 'detour' ? `${ev.option.key} · rerouted` : ev.option.resolve === 'through' ? `${ev.option.key} · carrying on` : `${ev.option.key} · cleared`, 'good', 2);
         sound.chord();
         break;
-      case 'penalty':
-        reticle.callout('A risk came back', 'alert', 2.8);
-        panels.note(ev.text, 7);
-        sound.caution();
+      case 'notice':
+        // a notification: the order keeps flying
+        reticle.callout(ev.def.code, 'alert', 3.2);
+        panels.note(`${ev.def.title}. ${ev.def.notice}`, 9, 'notification');
+        sound.advisory();
         break;
       case 'lock':
         reticle.callout('Sales month locked', 'good', 2.6);

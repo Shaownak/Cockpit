@@ -10,18 +10,25 @@ const file = pathToFileURL(fileURLToPath(new URL('../dist/TradeCorpOS_FlightDeck
 const outDir = fileURLToPath(new URL('../shots/', import.meta.url));
 mkdirSync(outDir, { recursive: true });
 
-const moments = [
+const all = [
   { name: '01-flight-plan', q: '', wait: 2500 },
   { name: '02-takeoff', q: 'autostart=1&plan=clean', wait: 3500 },
   { name: '03-style-exchange', q: 'autostart=1&plan=clean&ff=8500', wait: 1800 },
-  { name: '04-lab-caution', q: 'autostart=1&plan=lab&ff=26000', wait: 4000 },
+  { name: '04-price-caution', q: 'autostart=1&plan=price&ff=9000', wait: 4000 },
   { name: '05-gate1-warning', q: 'autostart=1&plan=audit&ff=30000', wait: 4200 },
   { name: '06-production-max', q: 'autostart=1&plan=clean&ff=50000', wait: 2500, keys: ['ArrowUp'] },
   { name: '07-docs-warning', q: 'autostart=1&plan=docs&ff=80000', wait: 4000 },
+  { name: '07b-dollar-notice', q: 'autostart=1&plan=fx&ff=77500', wait: 2500 },
   { name: '08-approach', q: 'autostart=1&plan=clean&ff=86000', wait: 3500 },
   { name: '09-debrief', q: 'autostart=1&plan=random&ap=1&seed=4&ff=400000', wait: 2500 },
   { name: '10-attract', q: 'attract=1', wait: 6000 },
+  { name: '05b-mill-caution', q: 'autostart=1&plan=mill&ff=43000', wait: 4000 },
+  { name: '06b-defects-caution', q: 'autostart=1&plan=qc&ff=52000', wait: 4000 },
+  { name: '06c-vessel-advisory', q: 'autostart=1&plan=port&ff=64000', wait: 4000 },
 ];
+// SHOTS_PART=1/3 runs every third moment, so the set can run as parallel processes
+const [part, parts] = (process.env.SHOTS_PART ?? '1/1').split('/').map(Number);
+const moments = all.filter((_, i) => i % parts === part - 1);
 
 const sizes = [{ w: 1920, h: 1080, tag: '1080p' }];
 if (process.env.SHOTS_4K) sizes.push({ w: 3840, h: 2160, tag: '4k' });

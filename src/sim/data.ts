@@ -23,15 +23,19 @@ export const PRODUCTS: Product[] = [
 
 export const QTYS = [20000, 50000, 100000, 200000];
 
-/* days = enquiry to cargo handover the buyer expects; buffer = planned slack */
+/* days = enquiry to cargo handover the buyer expects; window minus buffer = the fixed delivery day */
 export const WINDOWS: ShipWindow[] = [
   { days: 75, buffer: 6 },
   { days: 90, buffer: 8 },
   { days: 120, buffer: 14 },
 ];
 
-/* Buyer FOB minus factory FOB, as a share of buyer FOB ($3.20 vs $2.98 on the tee). */
-export const MARGIN_RATE = 0.069;
+/* Buyer FOB minus factory FOB, as a share of buyer FOB ($3.20 vs $2.88 on the tee). */
+export const MARGIN_RATE = 0.1;
+
+/* The delivery date is fixed. A day lost is won back with overtime, an extra shift or
+   air freight, at this share of the order value ($640 a day on the default order). */
+export const RECOVERY_PCT_PER_DAY = 0.004;
 
 export type StageId = '2.0' | '3.0' | '4.0' | '5.0' | '6.0' | '7.0';
 export interface Stage {
@@ -40,7 +44,7 @@ export interface Stage {
   short: string;
   planDays: number; // at the 90-day window; 7.0 is the payment term and is not scaled
   ms: number;       // real flight time at 1x and cruise thrust
-  paced: boolean;   // thrust changes its days (sampling and production)
+  paced: boolean;   // pace changes its cost (sampling and production)
 }
 
 export const STAGES: Stage[] = [
@@ -153,12 +157,11 @@ export interface FaultOption {
   key: 'A' | 'B' | 'C';
   label: string;
   detail: string;
-  costPct: number;  // share of order value
-  days: number;
-  conf: number;     // copilot confidence the option lands the order as planned
+  costPct: number;    // direct cost, share of order value
+  perPiece?: number;  // direct cost in dollars a piece, on top of costPct
+  days: number;       // days to win back; the delivery date itself never moves
+  conf: number;       // copilot confidence the option lands the order as planned
   resolve: Resolve;
-  /* a risk that bites later in the flight */
-  risk?: { p: number; stage: StageId; at: number; code: string; text: string; costPct: number; days: number };
   done: string;
 }
 
@@ -175,56 +178,50 @@ export interface FaultDef {
   signals: string[];     // what the copilot read to find it
   gate?: 0 | 1;
   weight: number;        // likelihood in a random fault plan
-  options: FaultOption[];
+  why: string;           // the reason behind the suggestion, next to its cost
+  options: FaultOption[]; // empty for a notice: the order flies on
+  notice?: string;       // what the copilot suggests when it only notifies
 }
+
+/* The buyer's target sits this far under the quoted price, in dollars a piece. */
+export const TARGET_GAP = 0.12;
 
 export const FAULTS: FaultDef[] = [
   {
     id: 'price', stage: '2.0', at: 0.62, partner: 'buyer', severity: 'caution', weight: 1,
-    code: 'TARGET PRICE BELOW COST',
-    title: 'The buyer target is under cost',
-    body: 'The buyer wants {targetFob}. The cost sheet lands at {factFob} before margin.',
+    code: 'TARGET PRICE · MARGIN SQUEEZE',
+    title: 'The buyer’s target price squeezes the margin',
+    body: 'The buyer wants {targetFob} a piece against our {buyerFob}. The factory price is {factFob}.',
     signals: ['Cost sheet CS-24117', 'Mill price list, 3 quotes', 'Buyer target in enquiry'],
+    why: 'Keeps the fabric spec and closes the whole gap.',
     options: [
       { key: 'A', label: 'Value-engineer the fabric', detail: 'Drop from 180 to 165 GSM. Buyer signs off the swatch.', costPct: 0.003, days: 2, conf: 93, resolve: 'clear', done: 'Fabric re-engineered to 165 GSM' },
-      { key: 'B', label: 'Negotiate the FOB up', detail: 'Hold the spec and ask for $0.08 more per piece.', costPct: 0, days: 3, conf: 82, resolve: 'detour', done: 'FOB renegotiated with the buyer' },
-      { key: 'C', label: 'Accept the target price', detail: 'Win the order now and absorb the gap.', costPct: 0.021, days: 0, conf: 90, resolve: 'through', done: 'Target price accepted, margin absorbs the gap' },
-    ],
-  },
-  {
-    id: 'lab', stage: '3.0', at: 0.44, partner: 'lab', severity: 'caution', weight: 1.3,
-    code: 'LAB TEST FAIL · COLOUR FASTNESS',
-    title: 'Colour fastness failed',
-    body: 'The wash test came back under the buyer standard. The gold seal cannot issue on this dye lot.',
-    signals: ['Test report LR-5521', 'Buyer test matrix', 'Dye lot history, 2 lots at the mill'],
-    options: [
-      { key: 'A', label: 'Alternate dye lot, express retest', detail: 'Second lot is at the mill. Retest clears in 3 days.', costPct: 0.006, days: 3, conf: 94, resolve: 'detour', done: 'Retest booked on the alternate lot' },
-      { key: 'B', label: 'Ask the buyer for a shade concession', detail: 'No delay. Spends goodwill on a first order.', costPct: 0.014, days: 0, conf: 87, resolve: 'clear', done: 'Shade concession requested' },
-      { key: 'C', label: 'Ship on the current lot', detail: 'No cost now. The buyer may reject at final inspection.', costPct: 0, days: 0, conf: 58, resolve: 'through', done: 'Current lot kept',
-        risk: { p: 0.7, stage: '5.0', at: 0.84, code: 'FINAL INSPECTION · SHADE REJECT', text: 'Buyer QA rejected the shade. Re-dye and re-inspect.', costPct: 0.032, days: 9 } },
+      { key: 'B', label: 'Negotiate the FOB up', detail: 'Hold the spec and ask for the full $0.12 a piece.', costPct: 0, days: 1, conf: 82, resolve: 'detour', done: 'FOB renegotiated with the buyer' },
+      { key: 'C', label: 'Accept the target price', detail: 'Win the order now and absorb the gap.', costPct: 0, perPiece: TARGET_GAP, days: 0, conf: 90, resolve: 'through', done: 'Target price accepted, margin absorbs the gap' },
     ],
   },
   {
     id: 'audit', stage: '4.0', at: 0.3, partner: 'cert', rail: '8.0', severity: 'warning', gate: 0, weight: 1.4,
-    code: 'GATE 1 HOLD · AUDIT EXPIRED',
-    title: 'Factory clearance refused',
+    code: 'TNA HOLD · AUDIT EXPIRED',
+    title: 'TNA: Factory clearance refused',
     body: "The factory's audit certificate expired 11 days ago. Compliance is holding the order at Gate 1.",
     signals: ['Factory compliance record', 'Audit certificate validity', 'Capacity of 3 cleared units'],
+    why: 'A cleared unit has capacity now.',
     options: [
-      { key: 'A', label: 'Move to a cleared factory', detail: 'A cleared unit has capacity. Higher making charge, 2 days to re-book.', costPct: 0.018, days: 2, conf: 93, resolve: 'detour', done: 'Order moved to a cleared factory' },
-      { key: 'B', label: 'Expedite the audit and hold', detail: 'Keeps the making charge. The order waits 9 days.', costPct: 0.005, days: 9, conf: 78, resolve: 'clear', done: 'Audit expedited, order held' },
+      { key: 'A', label: 'Move to a cleared factory', detail: 'A cleared unit has capacity, at a higher making charge.', costPct: 0.018, days: 2, conf: 93, resolve: 'detour', done: 'Order moved to a cleared factory' },
+      { key: 'B', label: 'Expedite the audit and hold', detail: 'Keeps the making charge. The audit takes 9 days to win back.', costPct: 0.005, days: 9, conf: 78, resolve: 'clear', done: 'Audit expedited, lost days recovered' },
     ],
   },
   {
     id: 'mill', stage: '5.0', at: 0.16, partner: 'supp', severity: 'caution', weight: 1.2,
     code: 'MILL ETA SLIP +12 D',
     title: 'The mill delivery has slipped',
-    body: 'The fabric mill moved delivery out by 12 days. The cutting milestone is at risk.',
+    body: 'The fabric mill moved its delivery out by 12 days. The cutting milestone is at risk.',
     signals: ['Fabric booking FB-7731', 'Mill dispatch notice', 'Cutting plan CF-24117'],
+    why: 'Fabric arrives in time to cut.',
     options: [
-      { key: 'A', label: 'Alternate mill, trims by air', detail: 'Protects the ship date. Freight and fabric premium.', costPct: 0.026, days: 1, conf: 92, resolve: 'detour', done: 'Alternate mill engaged, trims by air' },
-      { key: 'B', label: 'Ship 60 percent now, balance later', detail: 'First shipment holds its date. Two document sets.', costPct: 0.011, days: 0, conf: 86, resolve: 'clear', done: 'Partial shipment agreed with the buyer' },
-      { key: 'C', label: 'Wait for the original mill', detail: 'No added cost. All 12 days land on the ship date.', costPct: 0, days: 12, conf: 41, resolve: 'through', done: 'Waiting for the original mill' },
+      { key: 'A', label: 'Alternate mill, trims by air', detail: 'Needs the buyer’s approval, as the mill is nominated. Freight and fabric premium.', costPct: 0.026, days: 1, conf: 92, resolve: 'detour', done: 'Alternate mill engaged, trims by air' },
+      { key: 'B', label: 'Wait for the original mill', detail: 'No premium, but all 12 days must be won back in production.', costPct: 0, days: 12, conf: 41, resolve: 'through', done: 'Waiting for the original mill, lost days recovered' },
     ],
   },
   {
@@ -233,23 +230,9 @@ export const FAULTS: FaultDef[] = [
     title: 'Inline defects are climbing',
     body: 'Inline inspection found a 4.8% defect rate on line 3, against a 2.5% plan. Open seams on the side panel.',
     signals: ['Inline inspection QC-24117', 'Line 3 output, last 4 hours', 'Operator skill matrix'],
+    why: 'Fixes the cause, not just the pieces.',
     options: [
-      { key: 'A', label: 'Add a QC team and rework', detail: 'Two checkers on line 3, rework at the end of line.', costPct: 0.004, days: 2, conf: 94, resolve: 'clear', done: 'QC team added, rework running' },
-      { key: 'B', label: 'Slow line 3 down', detail: 'Fewer defects, less output per day.', costPct: 0.002, days: 4, conf: 90, resolve: 'detour', done: 'Line 3 slowed to plan rate' },
-      { key: 'C', label: 'Keep the line speed', detail: 'Hold output and hope final inspection passes.', costPct: 0, days: 0, conf: 55, resolve: 'through', done: 'Line speed kept',
-        risk: { p: 0.75, stage: '5.0', at: 0.86, code: 'FINAL INSPECTION FAIL', text: 'Final inspection failed. Full rework and re-inspection.', costPct: 0.028, days: 6 } },
-    ],
-  },
-  {
-    id: 'cert2', stage: '6.0', at: 0.12, partner: 'cert', rail: '8.0', severity: 'warning', gate: 1, weight: 0.9,
-    code: 'GATE 2 HOLD · CERT EXPIRED',
-    title: 'A certificate expired before shipment',
-    body: 'The chemical compliance certificate lapsed last week. Gate 2 stops the shipment, not the order.',
-    signals: ['Compliance record', 'Certificate register', 'Vessel cut-off in 5 days'],
-    options: [
-      { key: 'A', label: 'Renew the certificate by express', detail: 'Express audit slot this week. Shipment waits 2 days.', costPct: 0.003, days: 2, conf: 95, resolve: 'detour', done: 'Certificate renewed by express audit' },
-      { key: 'B', label: 'Use the last valid test report', detail: 'Buyer may accept it with a letter. Not certain.', costPct: 0.001, days: 0, conf: 71, resolve: 'clear', done: 'Last valid report sent with a cover letter',
-        risk: { p: 0.45, stage: '7.0', at: 0.22, code: 'BANK DISCREPANCY · CERTIFICATE', text: 'The bank flagged the certificate. Payment waits for a waiver.', costPct: 0.004, days: 0 } },
+      { key: 'A', label: 'Add a QC team, rework, find the root cause', detail: 'Two checkers on line 3, rework at the end of the line.', costPct: 0.004, days: 2, conf: 94, resolve: 'clear', done: 'QC team added, rework running, root cause under review' },
     ],
   },
   {
@@ -258,9 +241,9 @@ export const FAULTS: FaultDef[] = [
     title: 'The vessel was rolled',
     body: 'Port congestion rolled the booking to the next vessel, 6 days later.',
     signals: ['Booking confirmation', 'Port berth schedule', 'Two other carriers on the lane'],
+    why: 'Avoids the 6-day wait.',
     options: [
-      { key: 'A', label: 'Rebook on another carrier', detail: 'Space on a vessel leaving tomorrow. Higher freight.', costPct: 0.009, days: 1, conf: 93, resolve: 'detour', done: 'Rebooked on another carrier' },
-      { key: 'B', label: 'Wait for the next vessel', detail: 'No added freight. All 6 days land on handover.', costPct: 0, days: 6, conf: 74, resolve: 'through', done: 'Waiting for the next vessel' },
+      { key: 'A', label: 'Rebook on another carrier', detail: 'Space on a vessel leaving tomorrow, at higher freight.', costPct: 0.009, days: 1, conf: 93, resolve: 'detour', done: 'Rebooked on another carrier' },
     ],
   },
   {
@@ -269,22 +252,20 @@ export const FAULTS: FaultDef[] = [
     title: 'Documents will not pass the bank',
     body: 'The invoice does not agree with the packing list carton count. The bank will reject the set as it stands.',
     signals: ['Invoice INV-B-0418', 'Packing list PL-0418', 'Cargo handover CH-0418'],
+    why: 'The fastest route to payment.',
     options: [
-      { key: 'A', label: 'Correct and present today', detail: 'Fastest route. Relies on the carton count being right.', costPct: 0.0015, days: 0, conf: 92, resolve: 'clear', done: 'Documents corrected and presented' },
-      { key: 'B', label: 'Recount, then present', detail: 'One day lost. Removes the discrepancy risk.', costPct: 0.0035, days: 1, conf: 97, resolve: 'detour', done: 'Cartons recounted, documents clean' },
+      { key: 'A', label: 'Correct and present today', detail: 'Relies on the carton count being right.', costPct: 0.0015, days: 0, conf: 92, resolve: 'clear', done: 'Documents corrected and presented' },
     ],
   },
   {
     id: 'fx', stage: '7.0', at: 0.42, partner: 'bank', severity: 'advisory', weight: 0.8,
     code: 'FX SWING · USD -2.1%',
-    title: 'The dollar moved against you',
+    title: 'The dollar fell against the taka',
     body: 'The dollar fell 2.1% against the taka since the order. Cost lines in taka now cost more.',
     signals: ['Bank rate feed', 'Open cost lines in local currency', 'Forward rate quote'],
-    options: [
-      { key: 'A', label: 'Take forward cover now', detail: 'Locks today’s rate for the remaining cost lines.', costPct: 0.002, days: 0, conf: 96, resolve: 'clear', done: 'Forward cover taken' },
-      { key: 'B', label: 'Leave it open', detail: 'No cost today. The rate can move either way.', costPct: 0, days: 0, conf: 80, resolve: 'through', done: 'Exposure left open',
-        risk: { p: 0.55, stage: '7.0', at: 0.66, code: 'FX LOSS ON SETTLEMENT', text: 'The rate moved further. Settlement cost more.', costPct: 0.008, days: 0 } },
-    ],
+    why: '',
+    options: [],
+    notice: 'Renegotiate with the buyer?',
   },
 ];
 
@@ -294,10 +275,13 @@ export interface FaultPlan { id: string; label: string; faults: string[] | 'rand
 export const FAULT_PLANS: FaultPlan[] = [
   { id: 'random', label: 'Copilot finds them', faults: 'random' },
   { id: 'clean', label: 'Clean flight', faults: [] },
-  { id: 'lab', label: 'Lab failure', faults: ['lab'] },
+  { id: 'price', label: 'Price squeeze', faults: ['price'] },
   { id: 'audit', label: 'Factory not cleared', faults: ['audit'] },
   { id: 'mill', label: 'Material delay', faults: ['mill'] },
+  { id: 'qc', label: 'Line defects', faults: ['qc'] },
+  { id: 'port', label: 'Vessel rolled', faults: ['port'] },
   { id: 'docs', label: 'Bank documents', faults: ['docs'] },
+  { id: 'fx', label: 'Dollar alert', faults: ['fx'] },
 ];
 
 export const PACES = [

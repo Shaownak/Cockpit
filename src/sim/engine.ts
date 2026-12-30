@@ -1,7 +1,7 @@
 /* The flight engine: one order flown from enquiry to cash. Pure logic, no DOM.
    step(dt) advances real milliseconds; the renderers read the state and drain `out`. */
 import {
-  FAULT_BY_ID, FAULTS, HANDOVER_PLAN_DAYS, MARGIN_RATE, PACES, RATES, STAGES, STAGE_EVENTS,
+  FAULT_BY_ID, FAULTS, HANDOVER_PLAN_DAYS, MARGIN_RATE, PACES, RATES, RECOVERY_PCT_PER_DAY, STAGES, STAGE_EVENTS, TARGET_GAP,
   type FaultDef, type FaultOption, type FaultPlan, type Market, type PaceIndex, type PartnerId,
   type ProcessId, type Product, type Severity, type ShipWindow, type StageEvent, type StageId,
 } from './data';
@@ -23,10 +23,9 @@ export interface LogLine { day: number; text: string; kind: 'data' | 'goods' | '
 
 export interface OptionView {
   opt: FaultOption;
-  score: number;
-  cost: number;
-  slackAfter: number;
-  marginAfter: number;
+  direct: number;    // what the option itself costs
+  recovery: number;  // what winning its days back costs, so the delivery date holds
+  cost: number;      // both together, taken from the margin
 }
 export interface ActiveFault {
   def: FaultDef;
@@ -35,7 +34,6 @@ export interface ActiveFault {
   reasons: string[];
   openedAt: number;
   countdown: number; // ms left before the autopilot acts
-  holdDays: number;
 }
 export interface Decision {
   faultId: string;
@@ -45,10 +43,9 @@ export interface Decision {
   by: 'pilot' | 'autopilot';
   ms: number;
   cost: number;
+  recovery: number;
   days: number;
-  holdDays: number;
 }
-interface Penalty { stage: StageId; at: number; code: string; text: string; costPct: number; days: number; fired: boolean; source: string }
 interface Scheduled { id: string; stage: StageId; at: number; fired: boolean }
 
 export type SimEvent =
@@ -56,14 +53,16 @@ export type SimEvent =
   | { type: 'stage'; index: number }
   | { type: 'fault'; fault: ActiveFault }
   | { type: 'resolved'; fault: FaultDef; option: FaultOption; by: 'pilot' | 'autopilot' }
-  | { type: 'penalty'; code: string; text: string }
+  | { type: 'notice'; def: FaultDef }
   | { type: 'gate'; id: 0 | 1; state: 'hold' | 'clear' }
   | { type: 'lock' }
   | { type: 'cash' }
   | { type: 'touchdown' }
   | { type: 'landed' };
 
-export const HOLD_MS_PER_DAY = 5000;
+/* A stage spends all its days by its milestone: the cargo handover in 6.0, the payment in 7.0. */
+const MILESTONE_T = STAGES.map((s) => STAGE_EVENTS[s.id].find((e) => e.lock || e.cash)?.t ?? 1);
+
 export const AUTOPILOT_MS = 7000;
 export const ROLLOUT_MS = 3200;
 
@@ -95,8 +94,8 @@ export class Sim {
   stage = 0;
   t = 0;
   day = 0;
-  delayDays = 0;
-  holdDaysTotal = 0;
+  recovery = 0;      // spent so far to hold the delivery date
+  daysRecovered = 0;
   costs = 0;
   paceCost = 0;
   pace: PaceIndex = 1;
@@ -105,6 +104,7 @@ export class Sim {
   elapsed = 0;
   rollMs = 0;
   handoverDay: number | null = null;
+  cashDay: number | null = null;
   cash = 0;
   locked = false;
   records = 0;
@@ -116,6 +116,7 @@ export class Sim {
   alerts: Alert[] = [];
   log: LogLine[] = [];
   decisions: Decision[] = [];
+  notices: FaultDef[] = [];
   active: ActiveFault | null = null;
   masterWarning = false;
   masterCaution = false;
@@ -123,7 +124,6 @@ export class Sim {
   out: SimEvent[] = [];
   private fired = new Set<string>();
   private scheduled: Scheduled[] = [];
-  private penalties: Penalty[] = [];
   private rand: () => number = Math.random;
 
   /* ------------------------------------------------------------ derived */
@@ -138,28 +138,16 @@ export class Sim {
   get cartons() { return Math.ceil(this.setup.qty / this.setup.product.perCarton); }
   get fabricM() { return Math.round(this.setup.qty * 1.42 * 1.05); }
 
-  stageDays(i: number, pace: PaceIndex = this.pace) {
+  stageDays(i: number) {
     const s = STAGES[i];
-    if (s.id === '7.0') return s.planDays;
-    return s.planDays * this.scale * (s.paced ? PACES[pace].dayFactor : 1);
+    return s.id === '7.0' ? s.planDays : s.planDays * this.scale;
   }
-  /* day the cargo is handed over, as things stand */
-  get projectedHandover() {
-    if (this.handoverDay !== null) return this.handoverDay;
-    let d = this.day;
-    if (this.stage <= 4) {
-      d += (1 - this.t) * this.stageDays(this.stage);
-      for (let i = this.stage + 1; i <= 4; i++) d += this.stageDays(i);
-    }
-    return d;
-  }
-  get slack() { return this.setup.window.days - this.projectedHandover; }
+  /* the day the cargo is handed over: promised to the buyer, so nothing moves it */
+  get deliveryDay() { return this.setup.window.days - this.setup.window.buffer; }
+  /* order confidence: high while flying, down while a fault is open */
   get confidence() {
-    const b = this.setup.window.buffer;
-    const s = this.slack;
-    let c = s >= b ? 97 : s >= 0 ? 57 + (40 * s) / b : 57 + s * 6;
-    if (this.active) c -= this.active.def.severity === 'warning' ? 34 : this.active.def.severity === 'caution' ? 22 : 10;
-    return Math.max(3, Math.min(98, c));
+    if (!this.active) return 97;
+    return 97 - (this.active.def.severity === 'warning' ? 34 : this.active.def.severity === 'caution' ? 22 : 10);
   }
   /* 0..1 along the whole route */
   get progress() {
@@ -170,7 +158,7 @@ export class Sim {
   }
   get pacePcsPerDay() {
     const prodDays = this.stageDays(3);
-    return this.setup.qty / prodDays;
+    return this.setup.qty / (prodDays * PACES[this.pace].dayFactor);
   }
 
   /* ------------------------------------------------------------ lifecycle */
@@ -179,19 +167,18 @@ export class Sim {
     this.rand = rng(setup.seed);
     this.phase = 'flight';
     this.paused = false;
-    this.stage = 0; this.t = 0; this.day = 0; this.delayDays = 0; this.holdDaysTotal = 0;
+    this.stage = 0; this.t = 0; this.day = 0; this.recovery = 0; this.daysRecovered = 0;
     this.costs = 0; this.paceCost = 0; this.pace = 1; this.elapsed = 0; this.rollMs = 0;
     this.autopilot = setup.autopilot;
-    this.handoverDay = null; this.cash = 0; this.locked = false; this.records = 0; this.reworked = false;
+    this.handoverDay = null; this.cashDay = null; this.cash = 0; this.locked = false; this.records = 0; this.reworked = false;
     this.gates = ['idle', 'idle'];
     this.processes = new Set(['2.0']);
     this.partners = new Set();
     this.stageState = STAGES.map((_, i) => (i === 0 ? 'active' : 'pending'));
-    this.alerts = []; this.log = []; this.decisions = []; this.active = null;
+    this.alerts = []; this.log = []; this.decisions = []; this.notices = []; this.active = null;
     this.masterWarning = false; this.masterCaution = false; this.lastExchange = null;
     this.out = [{ type: 'stage', index: 0 }];
     this.fired = new Set();
-    this.penalties = [];
     this.scheduled = this.planFaults(setup.plan).map((id) => {
       const f = FAULT_BY_ID[id];
       return { id, stage: f.stage, at: f.at, fired: false };
@@ -205,7 +192,8 @@ export class Sim {
   private planFaults(plan: FaultPlan): string[] {
     if (plan.faults !== 'random') return [...plan.faults];
     const n = this.rand() < 0.5 ? 2 : 3;
-    const pool = FAULTS.filter((f) => f.id !== 'qc'); // inline QC comes from the thrust you fly
+    // inline QC comes from the pace you fly; notices are added on top of the decisions
+    const pool = FAULTS.filter((f) => f.id !== 'qc' && !f.notice);
     const picked: string[] = [];
     const stages = new Set<string>();
     let guard = 0;
@@ -216,6 +204,7 @@ export class Sim {
       if (picked.includes(f.id) || stages.has(f.stage)) continue;
       picked.push(f.id); stages.add(f.stage);
     }
+    for (const f of FAULTS) if (f.notice && this.rand() < 0.4) picked.push(f.id);
     return picked;
   }
 
@@ -233,15 +222,16 @@ export class Sim {
     if (this.phase !== 'flight') return false;
     const sid = STAGES[this.stage].id;
     const taken = new Set([...this.scheduled.map((s) => s.id), ...this.decisions.map((d) => d.faultId)]);
-    let cands = FAULTS.filter((f) => f.stage === sid && !taken.has(f.id));
+    const on = (s: StageId) => FAULTS.filter((f) => f.stage === s && !taken.has(f.id));
+    let cands = this.t > 0.93 ? [] : on(sid);
     let stage = sid;
     let at = Math.min(0.95, this.t + 0.05);
-    if (!cands.length && this.stage < 5) {
-      stage = STAGES[this.stage + 1].id;
-      cands = FAULTS.filter((f) => f.stage === stage && !taken.has(f.id));
+    for (let i = this.stage + 1; !cands.length && i < STAGES.length; i++) {
+      stage = STAGES[i].id;
+      cands = on(stage);
       at = 0.1;
     }
-    if (!cands.length || this.t > 0.93) return false;
+    if (!cands.length) return false;
     const f = cands[Math.floor(this.rand() * cands.length)];
     this.scheduled.push({ id: f.id, stage, at, fired: false });
     return true;
@@ -254,18 +244,13 @@ export class Sim {
     if (!view) return false;
     const o = view.opt;
     this.costs += view.cost;
-    this.day += o.days;
-    this.delayDays += o.days;
+    this.recovery += view.recovery;
+    this.daysRecovered += o.days;
     this.decisions.push({
       faultId: a.def.id, code: a.def.code, key: o.key, aiKey: a.aiKey, by,
-      ms: this.elapsed - a.openedAt, cost: view.cost, days: o.days, holdDays: a.holdDays,
+      ms: this.elapsed - a.openedAt, cost: view.cost, recovery: view.recovery, days: o.days,
     });
-    if (o.risk && this.rand() < o.risk.p) {
-      const st = STAGES.findIndex((s) => s.id === o.risk!.stage);
-      let at = o.risk.at;
-      if (st === this.stage && at <= this.t) at = Math.min(0.97, this.t + 0.06);
-      this.penalties.push({ ...o.risk, at, fired: false, source: a.def.id });
-    }
+    if (a.def.id === 'qc') this.reworked = true;
     this.alerts = this.alerts.filter((x) => x.key !== 'fault:' + a.def.id);
     this.memo(`RESOLVED · OPTION ${o.key}${by === 'autopilot' ? ' · A/P' : ''}`, 'res:' + a.def.id);
     this.addLog(`${by === 'autopilot' ? 'Autopilot' : 'Pilot'} chose ${o.key}: ${o.done}`, 'ai');
@@ -286,8 +271,7 @@ export class Sim {
     this.alerts = this.alerts.filter((a) => (a.ttl ? this.elapsed - a.at < a.ttl : a.level !== 'memo' || this.elapsed - a.at < 14000));
 
     if (this.phase === 'decision' && this.active) {
-      const hd = dt / HOLD_MS_PER_DAY;
-      this.day += hd; this.holdDaysTotal += hd; this.active.holdDays += hd;
+      // the order waits; thinking time costs neither days nor money
       if (this.autopilot) {
         this.active.countdown -= dt;
         if (this.active.countdown <= 0) this.decide(this.active.aiKey, 'autopilot');
@@ -311,14 +295,13 @@ export class Sim {
       if (!next) break;
       this.advance(next.at);
       if (next.kind === 'event') this.fireEvent(next.ev!, next.key!);
-      else if (next.kind === 'penalty') this.firePenalty(next.pen!);
+      else if (FAULT_BY_ID[next.sch!.id].notice) this.fireNotice(next.sch!);
       else { this.openFault(next.sch!); return; }
     }
     this.advance(tEnd);
 
     if (this.t >= 1) {
       this.stageState[this.stage] = 'done';
-      if (this.stage === 4 && this.handoverDay === null) this.handoverDay = this.day;
       if (this.stage >= STAGES.length - 1) {
         this.phase = 'rollout'; this.rollMs = 0;
         this.out.push({ type: 'touchdown' });
@@ -343,7 +326,8 @@ export class Sim {
     const st = STAGES[this.stage];
     const dtT = tTo - this.t;
     if (dtT <= 0) return;
-    this.day += dtT * this.stageDays(this.stage);
+    const m = MILESTONE_T[this.stage];
+    this.day += ((Math.min(tTo, m) - Math.min(this.t, m)) / m) * this.stageDays(this.stage);
     if (st.paced) {
       const c = dtT * PACES[this.pace].costPctPerPacedStage * this.value;
       this.costs += c; this.paceCost += c;
@@ -353,7 +337,7 @@ export class Sim {
 
   private nextItem(t0: number, t1: number) {
     const sid = STAGES[this.stage].id;
-    let best: { at: number; kind: 'event' | 'fault' | 'penalty'; ev?: StageEvent; key?: string; sch?: Scheduled; pen?: Penalty } | null = null;
+    let best: { at: number; kind: 'event' | 'fault'; ev?: StageEvent; key?: string; sch?: Scheduled } | null = null;
     STAGE_EVENTS[sid].forEach((ev, k) => {
       const key = sid + ':' + k;
       if (this.fired.has(key) || ev.t > t1 || ev.t < t0) return;
@@ -363,10 +347,6 @@ export class Sim {
       if (s.fired || s.stage !== sid || s.at > t1 || s.at < t0) continue;
       if (!best || s.at <= best.at) best = { at: s.at, kind: 'fault', sch: s };
     }
-    for (const p of this.penalties) {
-      if (p.fired || p.stage !== sid || p.at > t1 || p.at < t0) continue;
-      if (!best || p.at < best.at) best = { at: p.at, kind: 'penalty', pen: p };
-    }
     return best as typeof best | null;
   }
 
@@ -374,7 +354,7 @@ export class Sim {
     return s
       .replace('{buyerFob}', money2(this.setup.product.fob))
       .replace('{factFob}', money2(this.factFob))
-      .replace('{targetFob}', money2(this.setup.product.fob - 0.12))
+      .replace('{targetFob}', money2(this.setup.product.fob - TARGET_GAP))
       .replace('{qty}', this.setup.qty.toLocaleString('en-US'))
       .replace('{halfQty}', Math.round(this.setup.qty / 2).toLocaleString('en-US'))
       .replace('{fabricM}', this.fabricM.toLocaleString('en-US'))
@@ -386,6 +366,8 @@ export class Sim {
 
   private fireEvent(ev: StageEvent, key: string) {
     this.fired.add(key);
+    if (ev.lock) this.day = this.handoverDay = this.deliveryDay;
+    if (ev.cash) this.day = this.cashDay = this.deliveryDay + STAGES[this.stage].planDays;
     const sid = STAGES[this.stage].id;
     let label = ev.label;
     if (ev.record?.includes('final pass') && this.reworked) label = 'Re-inspection after rework: pass';
@@ -408,15 +390,15 @@ export class Sim {
     if (ev.cash) { this.cash = 1; this.memo('CASH REALISED', 'cash'); this.out.push({ type: 'cash' }); }
   }
 
-  private firePenalty(p: Penalty) {
-    p.fired = true;
-    const c = p.costPct * this.value;
-    this.costs += c; this.day += p.days; this.delayDays += p.days;
-    if (p.stage === '5.0') this.reworked = true;
-    this.alerts.push({ key: 'pen:' + p.code, level: 'caution', text: p.code, at: this.elapsed, ttl: 16000 });
-    this.masterCaution = true;
-    this.addLog(`${p.text} ${money(c)}${p.days ? `, +${p.days} d` : ''}`, 'alert');
-    this.out.push({ type: 'penalty', code: p.code, text: p.text });
+  /* the copilot notifies and the order flies on */
+  private fireNotice(s: Scheduled) {
+    s.fired = true;
+    const def = FAULT_BY_ID[s.id];
+    this.partners.add(def.partner);
+    this.notices.push(def);
+    this.alerts.push({ key: 'notice:' + def.id, level: def.severity, text: def.code, at: this.elapsed, ttl: 16000 });
+    this.addLog(`${def.code} · ${def.notice}`, 'alert');
+    this.out.push({ type: 'notice', def });
   }
 
   private openFault(s: Scheduled) {
@@ -425,51 +407,35 @@ export class Sim {
     this.partners.add(def.partner);
     if (def.rail) this.processes.add(def.rail);
     if (def.gate !== undefined) { this.gates[def.gate] = 'hold'; }
-    const views = this.scoreOptions(def);
-    const best = views.reduce((a, b) => (b.score > a.score ? b : a));
+    const views = this.priceOptions(def);
+    const best = views.reduce((a, b) => (b.cost < a.cost ? b : a)); // the date is fixed, so the least margin wins
     this.active = {
       def, options: views, aiKey: best.opt.key, reasons: this.reasons(def, views, best),
-      openedAt: this.elapsed, countdown: AUTOPILOT_MS, holdDays: 0,
+      openedAt: this.elapsed, countdown: AUTOPILOT_MS,
     };
     this.phase = 'decision';
     this.alerts.push({ key: 'fault:' + def.id, level: def.severity, text: def.code, at: this.elapsed });
     if (def.severity === 'warning') this.masterWarning = true; else this.masterCaution = true;
     this.addLog(`${def.code}`, 'alert');
-    this.addLog(`Copilot recommends ${best.opt.key}: ${best.opt.label}`, 'ai');
+    this.addLog(`Copilot suggests ${best.opt.key}: ${best.opt.label}`, 'ai');
     this.out.push({ type: 'fault', fault: this.active });
   }
 
-  scoreOptions(def: FaultDef): OptionView[] {
-    const slack = this.slack;
-    const afterHandover = this.stage >= 5;
+  priceOptions(def: FaultDef): OptionView[] {
     return def.options.map((opt) => {
-      const late = afterHandover ? 0 : Math.max(0, opt.days - Math.max(0, slack)) * 7;
-      const score = opt.conf - opt.costPct * 600 - late - opt.days * 0.8 - (opt.risk ? opt.risk.p * 30 : 0);
-      const cost = opt.costPct * this.value;
-      return { opt, score, cost, slackAfter: afterHandover ? slack : slack - opt.days, marginAfter: this.margin - cost };
+      const direct = opt.costPct * this.value + (opt.perPiece ?? 0) * this.setup.qty;
+      const recovery = opt.days * RECOVERY_PCT_PER_DAY * this.value;
+      return { opt, direct, recovery, cost: direct + recovery };
     });
   }
 
   private reasons(def: FaultDef, views: OptionView[], best: OptionView): string[] {
-    const o = best.opt;
-    const r: string[] = [];
-    const slack = Math.round(this.slack);
-    if (this.stage < 5) {
-      if (o.days === 0) r.push(`No days lost. Slack stays at ${slack} d.`);
-      else if (o.days <= slack) r.push(`Adds ${o.days} d against ${slack} d of slack. The ship date holds.`);
-      else r.push(`Adds ${o.days} d with ${slack} d of slack. Every other option is later.`);
-    } else {
-      r.push(o.days ? `Adds ${o.days} d to settlement. Handover is already done.` : 'No delay to settlement.');
-    }
-    const pts = (best.cost / this.value) * 100;
-    r.push(best.cost > 0 ? `Costs ${money(best.cost)}, ${pts.toFixed(1)} of ${this.marginPct.toFixed(1)} margin points.` : 'Costs nothing today.');
-    const risky = views.find((v) => v.opt.risk);
-    if (risky && risky !== best) r.push(`Option ${risky.opt.key} carries a ${Math.round(risky.opt.risk!.p * 100)}% chance of ${risky.opt.risk!.code.toLowerCase()}.`);
-    else {
-      const second = [...views].sort((a, b) => b.score - a.score)[1];
-      if (second) r.push(`Option ${second.opt.key} scores ${Math.round(best.score - second.score)} points lower on time, cost and risk.`);
-    }
-    void def;
+    const d = best.opt.days;
+    const r = [def.why];
+    r.push(d ? `Takes ${money(best.cost)} from the margin, ${best.direct > 0 ? money(best.recovery) : 'all'} of it to win back ${d} day${d === 1 ? '' : 's'}.`
+      : `Takes ${money(best.cost)} from the margin, with no days to win back.`);
+    const others = views.filter((v) => v !== best);
+    if (others.length) r.push(`${others.map((v) => `${v.opt.key} would take ${money(v.cost)}`).join(', ')}.`);
     return r;
   }
 
@@ -485,25 +451,24 @@ export class Sim {
 
   /* summary for the debrief */
   summary() {
-    const onTimeBy = this.setup.window.days - (this.handoverDay ?? this.projectedHandover);
     const pilot = this.decisions.filter((d) => d.by === 'pilot');
     const agreed = this.decisions.filter((d) => d.key === d.aiKey).length;
     return {
-      onTimeBy,
-      handover: this.handoverDay ?? this.projectedHandover,
-      cashDay: this.day,
+      handover: this.deliveryDay,
+      cashDay: this.cashDay ?? this.day,
       value: this.value,
       baseMargin: this.baseMargin,
       paceCost: this.paceCost,
-      decisionCost: this.decisions.reduce((s, d) => s + d.cost, 0),
-      penaltyCost: this.costs - this.paceCost - this.decisions.reduce((s, d) => s + d.cost, 0),
+      decisionCost: this.decisions.reduce((n, d) => n + d.cost - d.recovery, 0),
+      recovery: this.recovery,
       margin: this.margin,
       marginPct: this.marginPct,
       decisions: this.decisions,
       pilotDecisions: pilot.length,
       agreed,
       avgDecideS: pilot.length ? pilot.reduce((s, d) => s + d.ms, 0) / pilot.length / 1000 / this.rate : 0,
-      holdDays: this.holdDaysTotal,
+      daysRecovered: this.daysRecovered,
+      notices: this.notices,
       records: this.records,
       partners: this.partners.size,
       processes: this.processes.size,

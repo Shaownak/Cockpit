@@ -6,13 +6,13 @@ export const W = 1920, H = 1080;
 export const CX = 960, CY = 490;
 
 export interface Box { x: number; y: number; w: number; h: number }
-export const P: Record<'order' | 'feed' | 'pace' | 'sched' | 'status' | 'slack' | 'copilot' | 'controls', Box> = {
+export const P: Record<'order' | 'feed' | 'pace' | 'sched' | 'status' | 'date' | 'copilot' | 'controls', Box> = {
   order: { x: 130, y: 112, w: 430, h: 196 },
   feed: { x: 130, y: 332, w: 430, h: 290 },
   pace: { x: 130, y: 646, w: 430, h: 300 },
   sched: { x: 1360, y: 112, w: 430, h: 196 },
   status: { x: 1360, y: 332, w: 430, h: 290 },
-  slack: { x: 1360, y: 646, w: 430, h: 300 },
+  date: { x: 1360, y: 646, w: 430, h: 300 },
   copilot: { x: 612, y: 890, w: 696, h: 74 },
   controls: { x: 596, y: 984, w: 728, h: 54 },
 };
@@ -91,11 +91,11 @@ export function buildFrame(host: HTMLElement) {
     el('path', { d: `M${b.x + 22} ${b.y + 44}H${b.x + b.w - 22}`, class: 'pn-rule' }, pg);
   };
   panel(P.order, 'l'); panel(P.feed, 'l'); panel(P.pace, 'l');
-  panel(P.sched, 'r'); panel(P.status, 'r'); panel(P.slack, 'r');
+  panel(P.sched, 'r'); panel(P.status, 'r'); panel(P.date, 'r');
   el('path', { d: chamfer(P.copilot.x, P.copilot.y, P.copilot.w, P.copilot.h, 16), class: 'pn' }, pg);
 
   // dial faces
-  for (const b of [P.pace, P.slack]) {
+  for (const b of [P.pace, P.date]) {
     const [cx, cy] = dialCentre(b);
     const d = el('g', { transform: `translate(${cx} ${cy})`, class: 'dial-face' }, s);
     el('path', { d: arc(DIAL_R + 20, -132, 132), class: 'df-ring' }, d);
